@@ -11,7 +11,7 @@ def generate_launch_description():
             parameters=[{
                 'max_iterations': 100,
                 'tolerance': 1e-5,
-                'output_action_name': '/actuated_joint_trajectory_controller/follow_joint_trajectory',
+                'output_action_name': '/forward_position_controller/follow_joint_trajectory',
                 'input_action_name': '~/follow_joint_trajectory',
             }]
         )
