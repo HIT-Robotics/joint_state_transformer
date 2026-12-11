@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-from robot_model import RobotModel, calcValidMotionState, levenbergMarquardt
+from robot_model import RobotModel, calcValidMotionState, solveConstraints
 import rclpy
 from rclpy.qos import QoSProfile
 from rclpy.qos import QoSDurabilityPolicy
@@ -32,7 +32,7 @@ class JointStateTransformer(Node):
         
         self.declare_parameter('max_iterations', 100)
         self.declare_parameter('tolerance', 1e-5)
-        self.declare_parameter('max_step_line_search', 10)
+        self.declare_parameter('damping', 1e-6)
         self.declare_parameter('input_action_name', '~/follow_joint_trajectory')
         self.declare_parameter('output_action_name', '/joint_trajectory_controller/follow_joint_trajectory')
         self.declare_parameter('input_joint_states_topic', '/joint_states')
@@ -40,7 +40,7 @@ class JointStateTransformer(Node):
 
         self.max_iter = self.get_parameter('max_iterations').value
         self.tolerance = self.get_parameter('tolerance').value
-        self.max_step_line_search = self.get_parameter('max_step_line_search').value
+        self.damping = self.get_parameter('damping').value
 
         self.joint_state_publisher = self.create_publisher(JointState, self.get_parameter('output_joint_states_topic').value, qos_joint_state)
 
@@ -61,7 +61,7 @@ class JointStateTransformer(Node):
             FollowJointTrajectory,
             self.get_parameter('output_action_name').value)
         
-        self.get_logger().info(f"Parameters: max_iterations={self.max_iter}, tolerance={self.tolerance}")
+        self.get_logger().info(f"Parameters: max_iterations={self.max_iter}, tolerance={self.tolerance}, damping={self.damping}")
 
     def robot_description_callback(self, msg:String)->None:
         # prevent multiple initializations
@@ -98,7 +98,7 @@ class JointStateTransformer(Node):
         state = self.last_state.copy()
         state[mask] = msg.position
         
-        result, success = levenbergMarquardt(self.robot_model, mask_int, state, tol=self.tolerance, max_iterations=self.max_iter, max_step_line_search=self.max_step_line_search)
+        result, success = solveConstraints(self.robot_model, mask_int, state, tol=self.tolerance, max_iterations=self.max_iter, damping=self.damping)
         
         if not success:
             self.get_logger().warn(f"Levenberg-Marquardt failed to converge for given positions")
@@ -144,7 +144,7 @@ class JointStateTransformer(Node):
         self.get_logger().info(f"Transforming {len(input_trajectory.points)} points...")
         for point in input_trajectory.points:
             current_state[mask] = point.positions
-            result, success = levenbergMarquardt(self.robot_model, mask_int, current_state, tol=self.tolerance, max_iterations=self.max_iter, max_step_line_search=self.max_step_line_search)
+            result, success = solveConstraints(self.robot_model, mask_int, current_state, tol=self.tolerance, max_iterations=self.max_iter, damping=self.damping)
             
             if not success:
                 self.get_logger().error(f"Levenberg-Marquardt failed to converge during trajectory transformation")
