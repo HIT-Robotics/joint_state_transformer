@@ -33,6 +33,8 @@ class JointStateTransformer(Node):
         self.declare_parameter('max_iterations', 100)
         self.declare_parameter('tolerance', 1e-5)
         self.declare_parameter('damping', 1e-6)
+        self.declare_parameter('max_number_continuation_steps', 5)
+        self.declare_parameter('min_continuation_step_distance', 0.05)
         self.declare_parameter('input_action_name', '~/follow_joint_trajectory')
         self.declare_parameter('output_action_name', '/joint_trajectory_controller/follow_joint_trajectory')
         self.declare_parameter('input_joint_states_topic', '/joint_states')
@@ -41,6 +43,8 @@ class JointStateTransformer(Node):
         self.max_iter = self.get_parameter('max_iterations').value
         self.tolerance = self.get_parameter('tolerance').value
         self.damping = self.get_parameter('damping').value
+        self.max_number_continuation_steps = max(1, int(self.get_parameter('max_number_continuation_steps').value))
+        self.min_continuation_step_distance = max(1e-6, float(self.get_parameter('min_continuation_step_distance').value))
 
         self.joint_state_publisher = self.create_publisher(JointState, self.get_parameter('output_joint_states_topic').value, qos_joint_state)
 
@@ -61,7 +65,31 @@ class JointStateTransformer(Node):
             FollowJointTrajectory,
             self.get_parameter('output_action_name').value)
         
-        self.get_logger().info(f"Parameters: max_iterations={self.max_iter}, tolerance={self.tolerance}, damping={self.damping}")
+        self.get_logger().info(
+            f"Parameters: max_iterations={self.max_iter}, tolerance={self.tolerance}, "
+            f"damping={self.damping}, max_number_continuation_steps={self.max_number_continuation_steps}, "
+            f"min_continuation_step_distance={self.min_continuation_step_distance}")
+
+    def _solve_with_continuation(self, mask_int, mask, start_state, target_positions):
+        q_start = start_state[mask].copy()
+        q_target = np.asarray(target_positions, dtype=float)
+        max_delta = float(np.max(np.abs(q_target - q_start)))
+        n_steps = max(1, min(self.max_number_continuation_steps, int(np.ceil(max_delta / self.min_continuation_step_distance))))
+
+        step_state = start_state.copy()
+        result = step_state
+        success = False
+        for alpha in np.linspace(1.0 / n_steps, 1.0, n_steps):
+            step_state[mask] = q_start + alpha * (q_target - q_start)
+            step_result, step_ok = solveConstraints(
+                self.robot_model, mask_int, step_state,
+                tol=self.tolerance, max_iterations=self.max_iter, damping=self.damping)
+            if not step_ok:
+                return step_result, False
+            step_state = step_result
+            result = step_result
+            success = True
+        return result, success
 
     def robot_description_callback(self, msg:String)->None:
         # prevent multiple initializations
@@ -95,11 +123,8 @@ class JointStateTransformer(Node):
             self.get_logger().error(f"Message position length ({len(msg.position)}) does not match mask sum ({mask.sum()})")
             return
 
-        state = self.last_state.copy()
-        state[mask] = msg.position
-        
-        result, success = solveConstraints(self.robot_model, mask_int, state, tol=self.tolerance, max_iterations=self.max_iter, damping=self.damping)
-        
+        result, success = self._solve_with_continuation(mask_int, mask, self.last_state, msg.position)
+
         if not success:
             self.get_logger().warn(f"Levenberg-Marquardt failed to converge for given positions")
             return
@@ -143,8 +168,7 @@ class JointStateTransformer(Node):
 
         self.get_logger().info(f"Transforming {len(input_trajectory.points)} points...")
         for point in input_trajectory.points:
-            current_state[mask] = point.positions
-            result, success = solveConstraints(self.robot_model, mask_int, current_state, tol=self.tolerance, max_iterations=self.max_iter, damping=self.damping)
+            result, success = self._solve_with_continuation(mask_int, mask, current_state, point.positions)
             
             if not success:
                 self.get_logger().error(f"Levenberg-Marquardt failed to converge during trajectory transformation")
