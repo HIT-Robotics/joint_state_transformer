@@ -3,20 +3,26 @@
 <package format="3">
   <name>joint_state_transformer</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
-  <maintainer email="fabian.finkbeiner@hs-heilbronn.de">robot</maintainer>
+  <description>Transforms joint states and FollowJointTrajectory actions for closed-loop robots using robot_model.</description>
+  <maintainer email="fabian.finkbeiner@hs-heilbronn.de">fabian finkbeiner</maintainer>
   <license>MIT</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
   <buildtool_depend>ament_cmake_python</buildtool_depend>
 
+  <depend>action_msgs</depend>
+  <depend>control_msgs</depend>
+  <depend>rclpy</depend>
+  <depend>rclpy_action</depend>
+  <depend>robot_model</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>trajectory_msgs</depend>
+
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
   <test_depend>ament_pep257</test_depend>
   <test_depend>python3-pytest</test_depend>
-  <depend>robot_model</depend>
-  <depend>control_msgs</depend>
-  <depend>rclpy_action</depend>
 
   <export>
     <build_type>ament_cmake</build_type>
