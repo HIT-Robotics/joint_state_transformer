@@ -14,7 +14,7 @@ The **joint_state_transformer** computes a valid joint configuration from a mini
    Default input/output topic: `/joint_states`
 
 2. **Trajectory Transformation**  
-   Transforms incoming trajectories (e.g., from MoveIt2) into the robot's active joint space.
+   Transforms incoming trajectories (e.g., from MoveIt2) into the robot's active joint space using continuation steps. Only joint `positions` are transformed (velocities and accelerations are not computed).
 
 ## Installation
 1. Add `robot_model`, its dependencies, and this repository to your workspace  
@@ -26,17 +26,24 @@ Run the node via the provided launch file. The urdf-file must be made available 
 
 ### Parameters
 - `max_iterations`  
-  Maximum iterations for the Levenberg-Marquardt solver.  
-  Internal local iterations: `ceil(sqrt(max_iterations))`
-  default: 100
+  Maximum iterations for the Levenberg-Marquardt solver (`solveConstraints`).  
+  default: `100`
 
 - `tolerance`  
-  Stops the solver when constraint error falls below this value
-  default: 1e-5
+  Stops the solver when constraint error falls below this value.  
+  default: `1e-5`
 
-- `max_step_line_search`
-  Maximum number of iterations for the line search in the Levenberg-Marquardt algorithm.
-  default: 10
+- `damping`  
+  Initial damping passed to `solveConstraints`.  
+  default: `1e-6`
+
+- `max_number_continuation_steps`  
+  Maximum number of linear continuation steps used when moving between distant joint configurations.  
+  default: `5`
+
+- `min_continuation_step_distance`  
+  Minimum per-joint distance threshold used to determine how many continuation steps to take.  
+  default: `0.05`
 
 - `input_action_name`  
   Source trajectory action (e.g., MoveIt2)  
