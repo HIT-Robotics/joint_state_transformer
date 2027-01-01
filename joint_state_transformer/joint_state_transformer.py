@@ -11,7 +11,6 @@ from control_msgs.action import FollowJointTrajectory
 from action_msgs.msg import GoalStatus
 from trajectory_msgs.msg import JointTrajectoryPoint
 import numpy as np
-import os
 
 class JointStateTransformer(Node):
 
@@ -110,7 +109,14 @@ class JointStateTransformer(Node):
         self.robot_model = RobotModel(msg.data)
         self._joint_names = np.array(self.robot_model.joint_names)
         
-        self.last_state, _ = calcValidMotionState(self.robot_model, tol=self.tolerance, num_iterations=self.max_iter)
+        self.last_state, success = calcValidMotionState(self.robot_model, tol=self.tolerance, num_iterations=self.max_iter)
+        if success:
+            self.get_logger().info("Successfully computed initial valid closed-loop motion state.")
+        else:
+            self.get_logger().warn(
+                "Failed to converge to an initial valid closed-loop motion state; "
+                "using the returned state as fallback seed."
+            )
             
 
     def joint_state_callback(self, msg:JointState)->None:
@@ -241,7 +247,6 @@ class JointStateTransformer(Node):
 
 def main(args=None):
     # get description
-    print('Hi from joint_state_transformer.')
     rclpy.init(args=args)
 
     joint_state_transformer = JointStateTransformer()
