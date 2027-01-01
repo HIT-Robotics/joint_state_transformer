@@ -22,7 +22,7 @@ class JointStateTransformer(Node):
         self.robot_model = None
         self.last_state = None
         self._joint_names = None
-        self._last_seq = -1
+        self._last_stamp = None
         
         self.robot_description_subscription = self.create_subscription(
             String,
@@ -118,7 +118,7 @@ class JointStateTransformer(Node):
             return
 
         # check if message is valid for transformation
-        if msg.header.stamp == self._last_seq:
+        if msg.header.stamp == self._last_stamp:
             return
         
         self.get_logger().debug(f"Received joint state: {msg.name}")
@@ -140,7 +140,7 @@ class JointStateTransformer(Node):
             return
             
         self.last_state = result
-        self._last_seq = msg.header.stamp
+        self._last_stamp = msg.header.stamp
         
         ret_msg = JointState()
         ret_msg.header = msg.header
