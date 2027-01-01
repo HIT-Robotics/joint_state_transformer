@@ -145,7 +145,7 @@ class JointStateTransformer(Node):
         ret_msg = JointState()
         ret_msg.header = msg.header
         ret_msg.name = list(self._joint_names)
-        ret_msg.position = self.last_state
+        ret_msg.position = self.last_state.tolist()
         self.joint_state_publisher.publish(ret_msg)
         
     async def execute_action_callback(self, goal_handle):
