@@ -70,8 +70,19 @@ class JointStateTransformer(Node):
             f"damping={self.damping}, max_number_continuation_steps={self.max_number_continuation_steps}, "
             f"min_continuation_step_distance={self.min_continuation_step_distance}")
 
-    def _solve_with_continuation(self, mask_int, mask, start_state, target_positions):
-        q_start = start_state[mask].copy()
+    def _solve_with_continuation(self, filter_matrix, start_state, target_positions):
+        """
+        Solve loop constraints from start_state to target_positions using linear continuation.
+
+        Uses filter_matrix (from JointManager.getFilterMatrix) rather than a boolean mask because
+        incoming joint messages/trajectories may list joints in a different order than robot_model's
+        internal Pinocchio order. The matrix rows match the incoming joint order, so:
+          - filter_matrix @ q extracts the controlled joints in target_positions order,
+          - q += filter_matrix.T @ (v - filter_matrix @ q) writes them back without permuting, and
+          - filter_matrix.sum(axis=0) derives the binary mask for solveConstraints.
+        """
+        mask_int = filter_matrix.sum(axis=0).astype(np.int32)
+        q_start = filter_matrix @ start_state
         q_target = np.asarray(target_positions, dtype=float)
         max_delta = float(np.max(np.abs(q_target - q_start)))
         n_steps = max(1, min(self.max_number_continuation_steps, int(np.ceil(max_delta / self.min_continuation_step_distance))))
@@ -80,7 +91,8 @@ class JointStateTransformer(Node):
         result = step_state
         success = False
         for alpha in np.linspace(1.0 / n_steps, 1.0, n_steps):
-            step_state[mask] = q_start + alpha * (q_target - q_start)
+            q_interp = q_start + alpha * (q_target - q_start)
+            step_state += filter_matrix.T @ (q_interp - filter_matrix @ step_state)
             step_result, step_ok = solveConstraints(
                 self.robot_model, mask_int, step_state,
                 tol=self.tolerance, max_iterations=self.max_iter, damping=self.damping)
@@ -112,18 +124,16 @@ class JointStateTransformer(Node):
         self.get_logger().debug(f"Received joint state: {msg.name}")
         
         try:
-            mask_int = self.robot_model.joints.getMask(msg.name)
+            filter_matrix = self.robot_model.joints.getFilterMatrix(msg.name)
         except Exception as e:
-            self.get_logger().error(f"Failed to get mask for joints {msg.name}: {e}")
-            return
-            
-        mask = mask_int.astype(bool)
-        
-        if len(msg.position) != mask.sum():
-            self.get_logger().error(f"Message position length ({len(msg.position)}) does not match mask sum ({mask.sum()})")
+            self.get_logger().error(f"Failed to get filter matrix for joints {msg.name}: {e}")
             return
 
-        result, success = self._solve_with_continuation(mask_int, mask, self.last_state, msg.position)
+        if len(msg.position) != filter_matrix.shape[0]:
+            self.get_logger().error(f"Message position length ({len(msg.position)}) does not match filter rows ({filter_matrix.shape[0]})")
+            return
+
+        result, success = self._solve_with_continuation(filter_matrix, self.last_state, msg.position)
 
         if not success:
             self.get_logger().warn(f"Levenberg-Marquardt failed to converge for given positions")
@@ -150,13 +160,12 @@ class JointStateTransformer(Node):
         input_trajectory = goal.trajectory
         
         try:
-            mask_int = self.robot_model.joints.getMask(input_trajectory.joint_names)
+            filter_matrix = self.robot_model.joints.getFilterMatrix(input_trajectory.joint_names)
         except Exception as e:
-            self.get_logger().error(f"Failed to get mask for joints {input_trajectory.joint_names}: {e}")
+            self.get_logger().error(f"Failed to get filter matrix for joints {input_trajectory.joint_names}: {e}")
             goal_handle.abort()
             return FollowJointTrajectory.Result()
-            
-        mask = mask_int.astype(bool)
+
         active_mask = self.robot_model.joints.active_joints.astype(bool)
         active_joint_names = list(self._joint_names[active_mask])
         
@@ -168,7 +177,7 @@ class JointStateTransformer(Node):
 
         self.get_logger().info(f"Transforming {len(input_trajectory.points)} points...")
         for point in input_trajectory.points:
-            result, success = self._solve_with_continuation(mask_int, mask, current_state, point.positions)
+            result, success = self._solve_with_continuation(filter_matrix, current_state, point.positions)
             
             if not success:
                 self.get_logger().error(f"Levenberg-Marquardt failed to converge during trajectory transformation")
