@@ -22,12 +22,28 @@ The **joint_state_transformer** computes a valid joint configuration from a mini
 3. Source the setup file  
 
 ## Usage
-Run the node via the provided launch file. The urdf-file must be made available via the `robot_description` topic (e.g. by `robot_state_publisher`).
+Run the node via the provided launch file. The URDF can be passed via the `robot_description` parameter; otherwise the node waits for the `/robot_description` topic (e.g. from `robot_state_publisher`).
 
 ### Parameters
 - `max_iterations`  
   Maximum iterations for the Levenberg-Marquardt solver (`solveConstraints`).  
-  default: `100`
+  default: `10`
+
+- `max_init_iterations`  
+  Maximum iterations for computing the initial valid closed-loop motion state (`calcValidMotionState`).  
+  default: `50`
+
+- `robot_description`  
+  Optional raw URDF/ARDF XML string. When empty, the node waits on the `/robot_description` topic.  
+  default: `""`
+
+- `robot_description_timeout`  
+  Timeout in seconds when waiting for the `/robot_description` topic at startup.  
+  default: `30.0`
+
+- `closed_loop_seed.<joint_name>`  
+  Optional branch-selection seed joint values overlaid onto `neutralMotionConfiguration()` before computing the initial closed-loop state.  
+  default: unset (falls back to neutral configuration)
 
 - `tolerance`  
   Stops the solver when constraint error falls below this value.  

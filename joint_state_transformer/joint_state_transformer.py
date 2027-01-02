@@ -20,7 +20,42 @@ class JointStateTransformer(Node):
         super().__init__('joint_state_transformer')
         self._last_stamp = None
 
-        self.declare_parameter('max_iterations', 100)
+        self._declare_parameters()
+        self._load_parameters()
+
+        urdf_xml = self._load_robot_description()
+        self.robot_model = RobotModel(urdf_xml)
+        self._joint_names = np.array(self.robot_model.joint_names)
+        self.last_state = self._compute_initial_state()
+
+        self.joint_state_publisher = self.create_publisher(
+            JointState, self.output_joint_states_topic, QoSProfile(depth=1, durability=QoSDurabilityPolicy.VOLATILE))
+
+        self.joint_state_subscriber = self.create_subscription(
+            JointState,
+            self.input_joint_states_topic,
+            self.joint_state_callback,
+            QoSProfile(depth=1, durability=QoSDurabilityPolicy.VOLATILE))
+
+        self.action_server = ActionServer(
+            self,
+            FollowJointTrajectory,
+            self.input_action_name,
+            self.execute_action_callback)
+
+        self.action_client = ActionClient(
+            self,
+            FollowJointTrajectory,
+            self.output_action_name)
+
+        self.get_logger().info(
+            f"Parameters: max_iterations={self.max_iter}, tolerance={self.tolerance}, "
+            f"damping={self.damping}, max_number_continuation_steps={self.max_number_continuation_steps}, "
+            f"min_continuation_step_distance={self.min_continuation_step_distance}")
+
+    def _declare_parameters(self) -> None:
+        self.declare_parameter('max_iterations', 10)
+        self.declare_parameter('max_init_iterations', 50)
         self.declare_parameter('tolerance', 1e-5)
         self.declare_parameter('damping', 1e-6)
         self.declare_parameter('max_number_continuation_steps', 5)
@@ -29,18 +64,31 @@ class JointStateTransformer(Node):
         self.declare_parameter('output_action_name', '/joint_trajectory_controller/follow_joint_trajectory')
         self.declare_parameter('input_joint_states_topic', '/joint_states')
         self.declare_parameter('output_joint_states_topic', '/joint_states')
+        self.declare_parameter('robot_description', '')
         self.declare_parameter('robot_description_timeout', 30.0)
 
+    def _load_parameters(self) -> None:
         self.max_iter = self.get_parameter('max_iterations').value
+        self.max_init_iter = self.get_parameter('max_init_iterations').value
         self.tolerance = self.get_parameter('tolerance').value
         self.damping = self.get_parameter('damping').value
         self.max_number_continuation_steps = max(1, int(self.get_parameter('max_number_continuation_steps').value))
         self.min_continuation_step_distance = max(1e-6, float(self.get_parameter('min_continuation_step_distance').value))
+        self.input_action_name = self.get_parameter('input_action_name').value
+        self.output_action_name = self.get_parameter('output_action_name').value
+        self.input_joint_states_topic = self.get_parameter('input_joint_states_topic').value
+        self.output_joint_states_topic = self.get_parameter('output_joint_states_topic').value
+        self.robot_description = self.get_parameter('robot_description').value
         self.robot_description_timeout = max(0.0, float(self.get_parameter('robot_description_timeout').value))
 
-        # Wait for /robot_description before bringing up runtime interfaces.
+    def _load_robot_description(self) -> str:
+        if self.robot_description:
+            self.get_logger().info("Using robot_description from node parameter.")
+            return self.robot_description
+
         self.get_logger().info(
-            f"Waiting for /robot_description (timeout {self.robot_description_timeout:.1f}s)..."
+            f"robot_description parameter empty; waiting for /robot_description "
+            f"(timeout {self.robot_description_timeout:.1f}s)..."
         )
         ok, desc_msg = wait_for_message(
             String,
@@ -51,37 +99,9 @@ class JointStateTransformer(Node):
         )
         if not ok or not desc_msg.data:
             raise RuntimeError("Timed out waiting for /robot_description")
+        return desc_msg.data
 
-        self.robot_model = RobotModel(desc_msg.data)
-        self._joint_names = np.array(self.robot_model.joint_names)
-        self.last_state = self._compute_initial_state()
-
-        self.joint_state_publisher = self.create_publisher(
-            JointState, self.get_parameter('output_joint_states_topic').value, QoSProfile(depth=1, durability=QoSDurabilityPolicy.VOLATILE))
-
-        self.joint_state_subscriber = self.create_subscription(
-            JointState,
-            self.get_parameter('input_joint_states_topic').value,
-            self.joint_state_callback,
-            QoSProfile(depth=1, durability=QoSDurabilityPolicy.VOLATILE))
-
-        self.action_server = ActionServer(
-            self,
-            FollowJointTrajectory,
-            self.get_parameter('input_action_name').value,
-            self.execute_action_callback)
-
-        self.action_client = ActionClient(
-            self,
-            FollowJointTrajectory,
-            self.get_parameter('output_action_name').value)
-
-        self.get_logger().info(
-            f"Parameters: max_iterations={self.max_iter}, tolerance={self.tolerance}, "
-            f"damping={self.damping}, max_number_continuation_steps={self.max_number_continuation_steps}, "
-            f"min_continuation_step_distance={self.min_continuation_step_distance}")
-
-    def _compute_initial_state(self) -> np.ndarray:
+    def _get_closed_loop_seed(self) -> np.ndarray:
         q0 = self.robot_model.neutralMotionConfiguration()
         applied = 0
         for i, joint_name in enumerate(self._joint_names):
@@ -98,11 +118,15 @@ class JointStateTransformer(Node):
         self.get_logger().info(
             f"Computing initial closed-loop state using {source} ({applied} seed joint(s))."
         )
+        return q0
+
+    def _compute_initial_state(self) -> np.ndarray:
+        q0 = self._get_closed_loop_seed()
         state, success = calcValidMotionState(
             self.robot_model,
             q0=q0,
             tol=self.tolerance,
-            num_iterations=self.max_iter,
+            num_iterations=self.max_init_iter,
             damping=self.damping,
         )
         if success:
@@ -179,6 +203,29 @@ class JointStateTransformer(Node):
         ret_msg.position = self.last_state.tolist()
         self.joint_state_publisher.publish(ret_msg)
 
+    def _transform_trajectory(self, input_trajectory, filter_matrix):
+        active_mask = self.robot_model.joints.active_joints.astype(bool)
+        output_trajectory = input_trajectory.__class__()
+        output_trajectory.header = input_trajectory.header
+        output_trajectory.joint_names = list(self._joint_names[active_mask])
+
+        current_state = self.last_state.copy()
+        self.get_logger().info(f"Transforming {len(input_trajectory.points)} points...")
+        for point in input_trajectory.points:
+            result, success = self._solve_with_continuation(filter_matrix, current_state, point.positions)
+            if not success:
+                self.get_logger().error("Levenberg-Marquardt failed to converge during trajectory transformation")
+                return None
+
+            current_state = result
+            new_point = JointTrajectoryPoint()
+            new_point.positions = list(current_state[active_mask])
+            new_point.time_from_start = point.time_from_start
+            # Note: Velocities and accelerations are not transformed as it requires Jacobian calculations.
+            output_trajectory.points.append(new_point)
+
+        return output_trajectory
+
     async def execute_action_callback(self, goal_handle):
         self.get_logger().info('Executing trajectory transformation goal...')
 
@@ -192,30 +239,10 @@ class JointStateTransformer(Node):
             goal_handle.abort()
             return FollowJointTrajectory.Result()
 
-        active_mask = self.robot_model.joints.active_joints.astype(bool)
-        active_joint_names = list(self._joint_names[active_mask])
-
-        output_trajectory = input_trajectory.__class__()
-        output_trajectory.header = input_trajectory.header
-        output_trajectory.joint_names = active_joint_names
-
-        current_state = self.last_state.copy()
-
-        self.get_logger().info(f"Transforming {len(input_trajectory.points)} points...")
-        for point in input_trajectory.points:
-            result, success = self._solve_with_continuation(filter_matrix, current_state, point.positions)
-
-            if not success:
-                self.get_logger().error("Levenberg-Marquardt failed to converge during trajectory transformation")
-                goal_handle.abort()
-                return FollowJointTrajectory.Result()
-
-            current_state = result
-            new_point = JointTrajectoryPoint()
-            new_point.positions = list(current_state[active_mask])
-            new_point.time_from_start = point.time_from_start
-            # Note: Velocities and accelerations are not transformed as it requires Jacobian calculations.
-            output_trajectory.points.append(new_point)
+        output_trajectory = self._transform_trajectory(input_trajectory, filter_matrix)
+        if output_trajectory is None:
+            goal_handle.abort()
+            return FollowJointTrajectory.Result()
 
         # Forward to target controller
         if not self.action_client.wait_for_server(timeout_sec=5.0):
